@@ -1,0 +1,70 @@
+name: Kalenderbild erstellen
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"   # alle 30 Minuten (GitHub kann ein paar Minuten später starten)
+  workflow_dispatch:          # "Run workflow"-Knopf zum sofortigen Aktualisieren
+  push:
+    branches: [main]
+
+permissions:
+  contents: write   # nur für den monatlichen Wachhalte-Eintrag
+  pages: write
+  id-token: write
+  actions: write    # zum Löschen des Zwischenspeichers nach dem Veröffentlichen
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  bild:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Bild erzeugen
+        env:
+          ICAL_URLS: ${{ secrets.ICAL_URLS }}
+          BILD_GEHEIMNIS: ${{ secrets.BILD_GEHEIMNIS }}
+          BASIS_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+        run: python render.py
+
+      - id: upload
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ausgabe
+          retention-days: 1
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+      # Das Paket enthält den geheimen Ordnernamen. In öffentlichen Projekten könnten
+      # angemeldete GitHub-Nutzer es herunterladen, darum wird es sofort gelöscht.
+      - name: Zwischenspeicher löschen
+        if: always() && steps.upload.outputs.artifact_id
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/${{ steps.upload.outputs.artifact_id }}"
+
+      # GitHub pausiert Zeitpläne in Projekten ohne Änderungen nach 60 Tagen.
+      # Darum am 1. und 15. jedes Monats ein kleiner automatischer Eintrag.
+      - name: Wach halten
+        if: github.event_name == 'schedule'
+        run: |
+          if [ "$(date -u +%H)" = "03" ] && { [ "$(date -u +%d)" = "01" ] || [ "$(date -u +%d)" = "15" ]; }; then
+            date -u +%Y-%m-%dT%H:%MZ > letzter-lauf.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add letzter-lauf.txt
+            git commit -m "Wach halten [skip ci]" && git push || true
+          fi
